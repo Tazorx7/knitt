@@ -14,6 +14,9 @@ pub struct DeviceFlowState {
 pub struct AppState {
     pub device_flow: Arc<Mutex<Option<DeviceFlowState>>>,
     pub cancel: Arc<Mutex<bool>>,
+    /// The repository watcher for the open window, replaced when another
+    /// repository opens. Standard Mutex because setup is synchronous.
+    pub watcher: std::sync::Mutex<Option<crate::watcher::ActiveWatch>>,
 }
 
 impl AppState {

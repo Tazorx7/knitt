@@ -3,7 +3,7 @@
   "productName": "knitt",
   "mainBinaryName": "knitt",
   "version": "0.1.0",
-  "identifier": "app.nativegitclient.desktop",
+  "identifier": "io.github.tazorx7.knitt",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -41,6 +41,33 @@
     "longDescription": "Knitt is a Git client for Linux built with Tauri and libgit2: staging, history editing, merge and rebase with conflict resolution, GitHub integration and Git LFS.",
     "copyright": "Apache-2.0",
     "license": "Apache-2.0",
-    "licenseFile": "../LICENSE"
+    "licenseFile": "../LICENSE",
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/share/metainfo/io.github.tazorx7.knitt.metainfo.xml": "linux/io.github.tazorx7.knitt.metainfo.xml"
+        },
+        "section": "vcs"
+      },
+      "rpm": {
+        "files": {
+          "/usr/share/metainfo/io.github.tazorx7.knitt.metainfo.xml": "linux/io.github.tazorx7.knitt.metainfo.xml"
+        }
+      },
+      "appimage": {
+        "files": {
+          "/usr/share/metainfo/io.github.tazorx7.knitt.metainfo.xml": "linux/io.github.tazorx7.knitt.metainfo.xml"
+        }
+      }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/Tazorx7/knitt/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA5MEUzM0RBNjZFNDdFNzUKUldSMWZ1Um0yak1PQ2Vwd3JPNWxMNXNBV25WRnFHcXFMSTBpTEk1c0lPV3lqMnhZbXFvbGpIRW0K"
+    }
   }
 }

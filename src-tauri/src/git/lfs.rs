@@ -29,6 +29,15 @@ pub struct TrackedPattern {
     pub source: String,
 }
 
+/// One lock held on the LFS server, as reported by `git lfs locks --json`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LfsLock {
+    pub id: String,
+    pub path: String,
+    pub owner: Option<String>,
+    pub locked_at: Option<String>,
+}
+
 fn binary() -> Result<PathBuf, String> {
     integrations::resolve_executable(BINARY)
         .ok_or_else(|| "Git LFS is not installed. Install git-lfs to track large files.".to_string())
@@ -74,6 +83,24 @@ fn tracked_at(executable: &Path, path: &str) -> Result<Vec<TrackedPattern>, Stri
     let output = run(executable, Some(&dir), &["track"], None)
         .map_err(|_| "Git LFS could not list the tracked patterns.".to_string())?;
     Ok(parse_tracked(&output))
+}
+
+/// Lists the locks currently held on the LFS server. Read-only: creating and
+/// releasing locks stays on the server through `git lfs lock`/`unlock`.
+pub fn locks(path: &str, proxy: &ProxyConfig) -> Result<Vec<LfsLock>, String> {
+    let executable = binary()?;
+    locks_at(&executable, path, proxy)
+}
+
+fn locks_at(
+    executable: &Path,
+    path: &str,
+    proxy: &ProxyConfig,
+) -> Result<Vec<LfsLock>, String> {
+    let dir = workdir(path)?;
+    let output = run(executable, Some(&dir), &["locks", "--json"], Some(proxy))
+        .map_err(|_| "Could not list the LFS locks.".to_string())?;
+    parse_locks(&output).ok_or_else(|| "Could not read the LFS locks.".to_string())
 }
 
 /// Adds a pattern to `.gitattributes`. The edit then shows up as a normal
@@ -248,6 +275,42 @@ fn apply_proxy(command: &mut Command, proxy: &ProxyConfig) {
     }
 }
 
+/// Reads the JSON array `git lfs locks --json` writes. A lock's owner is an
+/// object with a `name`; older or self-hosted servers may send a plain name,
+/// so both are accepted and a missing owner stays `None`.
+fn parse_locks(output: &str) -> Option<Vec<LfsLock>> {
+    let value: serde_json::Value = serde_json::from_str(output).ok()?;
+    let entries = value.as_array()?;
+    let mut locks = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let id = entry.get("id").and_then(serde_json::Value::as_str)?;
+        let path = entry.get("path").and_then(serde_json::Value::as_str)?;
+        if id.is_empty() || path.is_empty() {
+            return None;
+        }
+        let owner = match entry.get("owner") {
+            Some(serde_json::Value::String(name)) => Some(name.clone()),
+            Some(serde_json::Value::Object(fields)) => fields
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
+            _ => None,
+        }
+        .filter(|name| !name.is_empty());
+        let locked_at = entry
+            .get("locked_at")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
+        locks.push(LfsLock {
+            id: id.to_string(),
+            path: path.to_string(),
+            owner,
+            locked_at,
+        });
+    }
+    Some(locks)
+}
+
 /// Reads the "Listing tracked patterns" block. Excluded patterns are ignored:
 /// they describe what LFS must not store, which Knitt does not manage.
 fn parse_tracked(output: &str) -> Vec<TrackedPattern> {
@@ -314,6 +377,7 @@ printf '%s|%s|%s\n' "$http_proxy" "$https_proxy" "$GIT_CONFIG_VALUE_0" > "$(dirn
 case "$1" in
   version) echo "git-lfs/3.4.0 (test)" ;;
   track) printf 'Listing tracked patterns\n    *.psd (.gitattributes)\n    assets/** (.gitattributes)\nListing excluded patterns\n    *.zip (.gitattributes)\n' ;;
+  locks) printf '[{"id":"L1","path":"assets/model.fbx","owner":{"name":"Jane Doe","email":"jane@example.com"},"locked_at":"2026-01-02T03:04:05Z"},{"id":"L2","path":"video/intro.mp4","owner":null}]\n' ;;
   *) exit 0 ;;
 esac
 "#,
@@ -364,6 +428,72 @@ esac
             "A pattern cannot start with a dash."
         );
         assert_eq!(check_pattern(" *.psd ").unwrap(), "*.psd");
+    }
+
+    #[test]
+    fn parses_locks_from_json() {
+        let output = r#"[
+            {"id":"L1","path":"assets/model.fbx","owner":{"name":"Jane Doe","email":"jane@example.com"},"locked_at":"2026-01-02T03:04:05Z"},
+            {"id":"L2","path":"video/intro.mp4","owner":"Sam"},
+            {"id":"L3","path":"notes.txt"}
+        ]"#;
+        assert_eq!(
+            parse_locks(output).unwrap(),
+            vec![
+                LfsLock {
+                    id: "L1".to_string(),
+                    path: "assets/model.fbx".to_string(),
+                    owner: Some("Jane Doe".to_string()),
+                    locked_at: Some("2026-01-02T03:04:05Z".to_string()),
+                },
+                LfsLock {
+                    id: "L2".to_string(),
+                    path: "video/intro.mp4".to_string(),
+                    owner: Some("Sam".to_string()),
+                    locked_at: None,
+                },
+                LfsLock {
+                    id: "L3".to_string(),
+                    path: "notes.txt".to_string(),
+                    owner: None,
+                    locked_at: None,
+                },
+            ]
+        );
+        assert!(parse_locks("[]").unwrap().is_empty());
+        assert_eq!(parse_locks("not json"), None);
+        assert_eq!(parse_locks(r#"{"locks":[]}"#), None);
+        assert_eq!(parse_locks(r#"[{"path":"missing-id.txt"}]"#), None);
+        assert_eq!(parse_locks(r#"[{"id":"L1","path":""}]"#), None);
+    }
+
+    #[test]
+    fn locks_use_the_cli_and_proxy() {
+        let dir = temp_dir("locks");
+        let executable = fake_lfs(&dir);
+        let repo_dir = repo("locks-repo");
+        let path = repo_dir.to_str().unwrap();
+        let manual = ProxyConfig {
+            mode: ProxyMode::Manual,
+            url: "http://proxy.example:8080".to_string(),
+        };
+
+        let list = locks_at(&executable, path, &manual).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].path, "assets/model.fbx");
+        assert_eq!(list[0].owner.as_deref(), Some("Jane Doe"));
+        assert_eq!(list[1].owner, None);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("args.txt")).unwrap(),
+            "locks\n--json\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("env.txt")).unwrap(),
+            "http://proxy.example:8080|http://proxy.example:8080|http://proxy.example:8080\n"
+        );
+
+        let _ = std::fs::remove_dir_all(&repo_dir);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

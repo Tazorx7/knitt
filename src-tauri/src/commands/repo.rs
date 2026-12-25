@@ -26,6 +26,15 @@ pub async fn repo_open(path: String) -> Result<crate::git::repo::RepoInfo, Strin
 }
 
 #[command]
+pub fn repo_watch(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::state::app::AppState>,
+    path: String,
+) -> Result<(), String> {
+    crate::watcher::watch(&app, state.inner(), &path)
+}
+
+#[command]
 pub async fn repo_clone(
     app: tauri::AppHandle,
     url: String,
@@ -223,6 +232,34 @@ pub async fn repo_unstage_hunk(path: String, file: String, hunk_header: String) 
     blocking(move || {
         use crate::git::staging;
         staging::unstage_hunk(&path, &file, &hunk_header)
+    })
+    .await
+}
+
+#[command]
+pub async fn repo_stage_lines(
+    path: String,
+    file: String,
+    hunk_header: String,
+    lines: Vec<usize>,
+) -> Result<(), String> {
+    blocking(move || {
+        use crate::git::staging;
+        staging::stage_lines(&path, &file, &hunk_header, &lines)
+    })
+    .await
+}
+
+#[command]
+pub async fn repo_unstage_lines(
+    path: String,
+    file: String,
+    hunk_header: String,
+    lines: Vec<usize>,
+) -> Result<(), String> {
+    blocking(move || {
+        use crate::git::staging;
+        staging::unstage_lines(&path, &file, &hunk_header, &lines)
     })
     .await
 }
@@ -662,6 +699,15 @@ pub async fn repo_lfs_tracked(path: String) -> Result<Vec<crate::git::lfs::Track
     blocking(move || {
         use crate::git::lfs;
         lfs::tracked(&path)
+    })
+    .await
+}
+
+#[command]
+pub async fn repo_lfs_locks(path: String) -> Result<Vec<crate::git::lfs::LfsLock>, String> {
+    blocking(move || {
+        use crate::git::lfs;
+        lfs::locks(&path, &proxy_config())
     })
     .await
 }

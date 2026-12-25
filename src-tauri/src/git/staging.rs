@@ -94,6 +94,24 @@ pub fn unstage_hunk(path: &str, file: &str, hunk_header: &str) -> Result<(), Str
     crate::git::hunks::unstage_hunk(path, file, hunk_header)
 }
 
+pub fn stage_lines(
+    path: &str,
+    file: &str,
+    hunk_header: &str,
+    lines: &[usize],
+) -> Result<(), String> {
+    crate::git::hunks::stage_lines(path, file, hunk_header, lines)
+}
+
+pub fn unstage_lines(
+    path: &str,
+    file: &str,
+    hunk_header: &str,
+    lines: &[usize],
+) -> Result<(), String> {
+    crate::git::hunks::unstage_lines(path, file, hunk_header, lines)
+}
+
 /// Restores tracked files to their committed state, discarding index and
 /// working-tree changes. Untracked files are refused: deleting them is a
 /// separate, riskier action that Knitt does not offer yet.
