@@ -7,6 +7,7 @@ pub mod integrations;
 pub mod state;
 pub mod system;
 pub mod utils;
+pub mod watcher;
 
 use state::app::AppState;
 
@@ -17,7 +18,6 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::new())
         .invoke_handler(tauri::generate_handler![
@@ -34,6 +34,7 @@ pub fn run() {
             commands::system::app_uninstall,
             commands::system::app_quit,
             commands::repo::repo_open,
+            commands::repo::repo_watch,
             commands::repo::repo_clone,
             commands::repo::repo_init,
             commands::repo::repo_status,
@@ -88,6 +89,8 @@ pub fn run() {
             commands::repo::repo_list_hunks,
             commands::repo::repo_stage_hunk,
             commands::repo::repo_unstage_hunk,
+            commands::repo::repo_stage_lines,
+            commands::repo::repo_unstage_lines,
             commands::repo::repo_commit_detail,
             commands::repo::repo_commit_file,
             commands::repo::repo_compare_branches,
@@ -128,6 +131,7 @@ pub fn run() {
             commands::repo::repo_difftool,
             commands::repo::repo_lfs_status,
             commands::repo::repo_lfs_tracked,
+            commands::repo::repo_lfs_locks,
             commands::repo::repo_lfs_track,
             commands::repo::repo_lfs_untrack,
             commands::repo::repo_lfs_pull,

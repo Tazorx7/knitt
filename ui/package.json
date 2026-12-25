@@ -1,5 +1,5 @@
 {
-  "name": "nativegitclient-ui",
+  "name": "knitt-ui",
   "private": true,
   "version": "0.1.0",
   "type": "module",
@@ -17,7 +17,6 @@
     "@tanstack/react-virtual": "^3.10.8",
     "@tauri-apps/api": "^2.0.0",
     "@tauri-apps/plugin-dialog": "^2.0.0",
-    "@tauri-apps/plugin-fs": "^2.0.0",
     "@tauri-apps/plugin-shell": "^2.0.0",
     "monaco-editor": "^0.52.2",
     "react": "^19.0.0",

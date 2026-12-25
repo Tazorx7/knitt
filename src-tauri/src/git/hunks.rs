@@ -1,6 +1,26 @@
 use git2::{DiffOptions, Repository};
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::path::Path;
+
+/// A single changed line inside a hunk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HunkChange {
+    /// Position in the hunk body, used to select lines to stage or unstage.
+    pub line_index: usize,
+    pub kind: ChangeKind,
+    /// Line content without the leading `+` or `-`.
+    pub text: String,
+    pub old_line: Option<u32>,
+    pub new_line: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChangeKind {
+    Added,
+    Removed,
+}
 
 /// A single hunk of a file's diff, identified by its header.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -13,6 +33,8 @@ pub struct HunkSummary {
     /// Changed lines, for the `+n −m` counter in the UI.
     pub added: u32,
     pub removed: u32,
+    /// The added and removed lines, in hunk order.
+    pub changes: Vec<HunkChange>,
 }
 
 #[derive(Debug, Clone)]
@@ -119,6 +141,7 @@ fn parse_hunks(repo: &Repository, file: &str, staged: bool) -> Result<Vec<Hunk>,
                     new_lines,
                     added: 0,
                     removed: 0,
+                    changes: Vec::new(),
                 },
                 lines: Vec::new(),
                 old_no_newline: false,
@@ -169,7 +192,47 @@ fn parse_hunks(repo: &Repository, file: &str, staged: bool) -> Result<Vec<Hunk>,
 
     // Drop hunks without a body, which happens for mode-only changes.
     hunks.retain(|hunk| !hunk.lines.is_empty());
+    for hunk in &mut hunks {
+        number_changes(&mut hunk.summary, &hunk.lines);
+    }
     Ok(hunks)
+}
+
+/// Fills in each changed line's line number and position in the hunk body.
+fn number_changes(summary: &mut HunkSummary, lines: &[String]) {
+    summary.changes.clear();
+    let mut old_line = summary.old_start;
+    let mut new_line = summary.new_start;
+    for (line_index, line) in lines.iter().enumerate() {
+        let text = line.chars().skip(1).collect::<String>();
+        match line.chars().next() {
+            Some(' ') => {
+                old_line += 1;
+                new_line += 1;
+            }
+            Some('-') => {
+                summary.changes.push(HunkChange {
+                    line_index,
+                    kind: ChangeKind::Removed,
+                    text,
+                    old_line: Some(old_line),
+                    new_line: None,
+                });
+                old_line += 1;
+            }
+            Some('+') => {
+                summary.changes.push(HunkChange {
+                    line_index,
+                    kind: ChangeKind::Added,
+                    text,
+                    old_line: None,
+                    new_line: Some(new_line),
+                });
+                new_line += 1;
+            }
+            _ => {}
+        }
+    }
 }
 
 fn old_side(hunk: &Hunk) -> Vec<String> {
@@ -360,6 +423,148 @@ pub fn unstage_hunk(path: &str, file: &str, header: &str) -> Result<(), String> 
     write_index_content(&repo, &mut index, file, &updated)
 }
 
+/// Rewrites a hunk to carry only the picked changed lines. Applied forwards it
+/// stages just those lines; applied backwards it unstages just those lines. An
+/// unpicked removal becomes context when staging (the line stays in the
+/// index), and an unpicked addition becomes context when unstaging (the line
+/// stays staged).
+fn partial_hunk(hunk: &Hunk, selected: &[usize], forward: bool) -> Result<Hunk, String> {
+    let action = if forward { "staged" } else { "unstaged" };
+    if selected.is_empty() {
+        return Err(format!("Choose at least one line to be {action}."));
+    }
+    let mut chosen = BTreeSet::new();
+    for &index in selected {
+        let Some(line) = hunk.lines.get(index) else {
+            return Err("That line is no longer there. Reload and try again.".to_string());
+        };
+        if !matches!(line.chars().next(), Some('+' | '-')) {
+            return Err(format!("Only changed lines can be {action}."));
+        }
+        chosen.insert(index);
+    }
+
+    let mut entries: Vec<(usize, String)> = Vec::with_capacity(hunk.lines.len());
+    for (index, line) in hunk.lines.iter().enumerate() {
+        let text = line.chars().skip(1).collect::<String>();
+        let picked = chosen.contains(&index);
+        match line.chars().next() {
+            Some(' ') => entries.push((index, format!(" {text}"))),
+            Some('-') if forward => {
+                entries.push((index, format!("{}{text}", if picked { '-' } else { ' ' })));
+            }
+            Some('+') if !forward => {
+                entries.push((index, format!("{}{text}", if picked { '+' } else { ' ' })));
+            }
+            Some('+' | '-') if picked => entries.push((index, line.clone())),
+            Some('+' | '-') => {}
+            _ => {}
+        }
+    }
+    let lines: Vec<String> = entries.iter().map(|(_, line)| line.clone()).collect();
+
+    let mut summary = hunk.summary.clone();
+    summary.old_lines = lines
+        .iter()
+        .filter(|line| matches!(line.chars().next(), Some(' ' | '-')))
+        .count() as u32;
+    summary.new_lines = lines
+        .iter()
+        .filter(|line| matches!(line.chars().next(), Some(' ' | '+')))
+        .count() as u32;
+    summary.added = lines
+        .iter()
+        .filter(|line| line.starts_with('+'))
+        .count() as u32;
+    summary.removed = lines
+        .iter()
+        .filter(|line| line.starts_with('-'))
+        .count() as u32;
+    summary.changes.clear();
+
+    // At end of file, the marker of the result's last line decides whether
+    // the content ends with a newline. A line kept from the other side with a
+    // context prefix comes from the old file when staging and from the staged
+    // file when unstaging.
+    let result_last = entries
+        .iter()
+        .rev()
+        .find(|(_, line)| {
+            if forward {
+                matches!(line.chars().next(), Some(' ' | '+'))
+            } else {
+                matches!(line.chars().next(), Some(' ' | '-'))
+            }
+        })
+        .map(|(index, _)| *index);
+    let from_new_side = result_last
+        .map(|index| matches!(hunk.lines[index].chars().next(), Some('+')))
+        .unwrap_or(false);
+    let (old_no_newline, new_no_newline) = if forward {
+        let new_no_newline = if from_new_side {
+            hunk.new_no_newline
+        } else {
+            hunk.old_no_newline
+        };
+        (hunk.old_no_newline, new_no_newline)
+    } else {
+        let old_no_newline = if from_new_side {
+            hunk.new_no_newline
+        } else {
+            hunk.old_no_newline
+        };
+        (old_no_newline, hunk.new_no_newline)
+    };
+
+    Ok(Hunk {
+        summary,
+        lines,
+        old_no_newline,
+        new_no_newline,
+    })
+}
+
+/// Stages picked changed lines from a hunk, identified by their position in
+/// the hunk body (`HunkChange::line_index`).
+pub fn stage_lines(
+    path: &str,
+    file: &str,
+    header: &str,
+    selected: &[usize],
+) -> Result<(), String> {
+    check_file(file)?;
+    let repo = open(path)?;
+    let mut index = repo
+        .index()
+        .map_err(|_| "Could not read the index.".to_string())?;
+    let hunks = parse_hunks(&repo, file, false)?;
+    let hunk = find_hunk(&hunks, header)?;
+    let partial = partial_hunk(hunk, selected, true)?;
+    let content = index_content(&repo, &index, file)?;
+    let updated = apply_hunk(&content, &partial, true)?;
+    write_index_content(&repo, &mut index, file, &updated)
+}
+
+/// Removes picked changed lines of a staged hunk from the index.
+pub fn unstage_lines(
+    path: &str,
+    file: &str,
+    header: &str,
+    selected: &[usize],
+) -> Result<(), String> {
+    check_file(file)?;
+    let repo = open(path)?;
+    let mut index = repo
+        .index()
+        .map_err(|_| "Could not read the index.".to_string())?;
+    let hunks = parse_hunks(&repo, file, true)?;
+    let hunk = find_hunk(&hunks, header)?;
+    let partial = partial_hunk(hunk, selected, false)?;
+    let content = index_content(&repo, &index, file)?;
+    let updated = apply_hunk(&content, &partial, false)?;
+    write_index_content(&repo, &mut index, file, &updated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,6 +647,222 @@ mod tests {
         let remaining = list_hunks(dir.to_str().unwrap(), "a.txt", false).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].added, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stages_only_the_chosen_line() {
+        let dir = scratch("stage-line");
+        let repo = committed(&dir, "a.txt", TEN_LINES);
+        drop(repo);
+        std::fs::write(dir.join("a.txt"), TEN_LINES.replace("02\n", "TWO\n")).unwrap();
+
+        let hunks = list_hunks(dir.to_str().unwrap(), "a.txt", false).unwrap();
+        assert_eq!(hunks.len(), 1);
+        let changes = &hunks[0].changes;
+        assert_eq!(changes.len(), 2, "one removal and one addition: {changes:?}");
+        let added = changes
+            .iter()
+            .find(|change| change.kind == ChangeKind::Added)
+            .unwrap();
+        let removed = changes
+            .iter()
+            .find(|change| change.kind == ChangeKind::Removed)
+            .unwrap();
+        assert_eq!((added.text.as_str(), added.old_line, added.new_line), ("TWO", None, Some(2)));
+        assert_eq!((removed.text.as_str(), removed.old_line, removed.new_line), ("02", Some(2), None));
+
+        stage_lines(
+            dir.to_str().unwrap(),
+            "a.txt",
+            &hunks[0].header,
+            &[added.line_index],
+        )
+        .unwrap();
+
+        let repo = Repository::open(&dir).unwrap();
+        assert_eq!(
+            index_text(&repo, "a.txt"),
+            TEN_LINES.replace("02\n", "02\nTWO\n"),
+            "the old line stays and the chosen addition is staged"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            TEN_LINES.replace("02\n", "TWO\n"),
+            "the working tree is untouched"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unstages_only_the_chosen_line() {
+        let dir = scratch("unstage-line");
+        let repo = committed(&dir, "a.txt", TEN_LINES);
+        drop(repo);
+        std::fs::write(dir.join("a.txt"), TEN_LINES.replace("02\n", "TWO\n")).unwrap();
+        crate::git::staging::stage_files(dir.to_str().unwrap(), &["a.txt".to_string()]).unwrap();
+
+        let hunks = list_hunks(dir.to_str().unwrap(), "a.txt", true).unwrap();
+        let changes = &hunks[0].changes;
+        let added = changes
+            .iter()
+            .find(|change| change.kind == ChangeKind::Added)
+            .unwrap();
+        unstage_lines(
+            dir.to_str().unwrap(),
+            "a.txt",
+            &hunks[0].header,
+            &[added.line_index],
+        )
+        .unwrap();
+
+        let repo = Repository::open(&dir).unwrap();
+        assert_eq!(
+            index_text(&repo, "a.txt"),
+            TEN_LINES.replace("02\n", ""),
+            "the addition is gone from the index while the deletion stays staged"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            TEN_LINES.replace("02\n", "TWO\n"),
+            "the working tree is untouched"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unstages_only_the_chosen_removal() {
+        let dir = scratch("unstage-removal");
+        let repo = committed(&dir, "a.txt", TEN_LINES);
+        drop(repo);
+        std::fs::write(dir.join("a.txt"), TEN_LINES.replace("02\n", "TWO\n")).unwrap();
+        crate::git::staging::stage_files(dir.to_str().unwrap(), &["a.txt".to_string()]).unwrap();
+
+        let hunks = list_hunks(dir.to_str().unwrap(), "a.txt", true).unwrap();
+        let removed = hunks[0]
+            .changes
+            .iter()
+            .find(|change| change.kind == ChangeKind::Removed)
+            .unwrap();
+        unstage_lines(
+            dir.to_str().unwrap(),
+            "a.txt",
+            &hunks[0].header,
+            &[removed.line_index],
+        )
+        .unwrap();
+
+        let repo = Repository::open(&dir).unwrap();
+        assert_eq!(
+            index_text(&repo, "a.txt"),
+            TEN_LINES.replace("02\n", "02\nTWO\n"),
+            "the removal is undone while the addition stays staged"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stages_a_single_line_of_a_new_file() {
+        let dir = scratch("stage-new-line");
+        let repo = committed(&dir, "a.txt", "one\n");
+        drop(repo);
+        std::fs::write(dir.join("b.txt"), "first\nsecond\nthird\n").unwrap();
+
+        let hunks = list_hunks(dir.to_str().unwrap(), "b.txt", false).unwrap();
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].changes.len(), 3);
+        let second = &hunks[0].changes[1];
+        assert_eq!((second.text.as_str(), second.new_line), ("second", Some(2)));
+
+        stage_lines(
+            dir.to_str().unwrap(),
+            "b.txt",
+            &hunks[0].header,
+            &[second.line_index],
+        )
+        .unwrap();
+
+        let repo = Repository::open(&dir).unwrap();
+        assert_eq!(index_text(&repo, "b.txt"), "second\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("b.txt")).unwrap(),
+            "first\nsecond\nthird\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_partial_stage_keeps_a_missing_trailing_newline() {
+        let dir = scratch("partial-newline");
+        let repo = committed(&dir, "a.txt", "one\ntwo");
+        drop(repo);
+        std::fs::write(dir.join("a.txt"), "one\nTWO").unwrap();
+
+        let hunks = list_hunks(dir.to_str().unwrap(), "a.txt", false).unwrap();
+        let added = hunks[0]
+            .changes
+            .iter()
+            .find(|change| change.kind == ChangeKind::Added)
+            .unwrap();
+        stage_lines(
+            dir.to_str().unwrap(),
+            "a.txt",
+            &hunks[0].header,
+            &[added.line_index],
+        )
+        .unwrap();
+
+        let repo = Repository::open(&dir).unwrap();
+        assert_eq!(index_text(&repo, "a.txt"), "one\ntwo\nTWO");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn line_selection_is_validated() {
+        let dir = scratch("line-errors");
+        let repo = committed(&dir, "a.txt", TEN_LINES);
+        drop(repo);
+        std::fs::write(dir.join("a.txt"), TEN_LINES.replace("02\n", "TWO\n")).unwrap();
+        let hunks = list_hunks(dir.to_str().unwrap(), "a.txt", false).unwrap();
+        let header = &hunks[0].header;
+        let path = dir.to_str().unwrap();
+
+        assert_eq!(
+            stage_lines(path, "a.txt", header, &[]).unwrap_err(),
+            "Choose at least one line to be staged."
+        );
+        assert_eq!(
+            stage_lines(path, "a.txt", header, &[0]).unwrap_err(),
+            "Only changed lines can be staged.",
+            "line 0 is context, not a changed line"
+        );
+        assert_eq!(
+            stage_lines(path, "a.txt", header, &[999]).unwrap_err(),
+            "That line is no longer there. Reload and try again."
+        );
+        assert_eq!(
+            stage_lines(path, "../outside", header, &[0]).unwrap_err(),
+            "Only repository files can be changed."
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stages_the_whole_hunk_when_every_change_is_picked() {
+        let dir = scratch("stage-all-lines");
+        let repo = committed(&dir, "a.txt", TEN_LINES);
+        drop(repo);
+        std::fs::write(dir.join("a.txt"), TEN_LINES.replace("02\n", "TWO\n")).unwrap();
+
+        let hunks = list_hunks(dir.to_str().unwrap(), "a.txt", false).unwrap();
+        let picked: Vec<usize> = hunks[0].changes.iter().map(|change| change.line_index).collect();
+        stage_lines(dir.to_str().unwrap(), "a.txt", &hunks[0].header, &picked).unwrap();
+
+        let repo = Repository::open(&dir).unwrap();
+        assert_eq!(
+            index_text(&repo, "a.txt"),
+            TEN_LINES.replace("02\n", "TWO\n")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

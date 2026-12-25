@@ -274,6 +274,47 @@ function App() {
   const [cleanBusy, setCleanBusy] = useState(false);
   const [cleanError, setCleanError] = useState<string | null>(null);
 
+  // Listeners outlive individual renders, so they read the current repository
+  // and refresh routine through these refs.
+  const repoPathRef = useRef<string | null>(null);
+  const refreshChangesRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    repoPathRef.current = repo?.path ?? null;
+  }, [repo?.path]);
+
+  useEffect(() => {
+    refreshChangesRef.current = () => {
+      void refreshChanges();
+    };
+  });
+
+  // Watch the open repository so edits made in a terminal, editor or build
+  // tool show up without pressing refresh.
+  useEffect(() => {
+    const path = repo?.path;
+    if (!path) return;
+    invoke("repo_watch", { path }).catch((e) => logError("repo_watch", e));
+  }, [repo?.path]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    listen<{ path: string }>("repo-changed", (event) => {
+      if (event.payload?.path !== repoPathRef.current) return;
+      refreshChangesRef.current();
+    })
+      .then((stop) => {
+        if (cancelled) stop();
+        else unlisten = stop;
+      })
+      .catch((e) => logError("repo_changed", e));
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
   useEffect(() => {
     invoke<boolean>("auth_check_secret_service").catch(() => {});
     refreshAccounts();

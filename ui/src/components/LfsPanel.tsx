@@ -3,6 +3,12 @@ import { invoke } from "@tauri-apps/api/core";
 
 type LfsStatus = { installed: boolean; version: string | null };
 type TrackedPattern = { pattern: string; source: string };
+type LfsLock = {
+  id: string;
+  path: string;
+  owner: string | null;
+  locked_at: string | null;
+};
 
 type LfsPanelProps = {
   repoPath: string;
@@ -15,10 +21,18 @@ const button =
 const input =
   "min-w-0 rounded border border-neutral-300 bg-white px-2 py-1 text-xs outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--accent)] dark:border-neutral-700 dark:bg-neutral-900";
 
+function lockTime(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
 /** Tracks large-file patterns and moves LFS objects through the git-lfs CLI. */
 export default function LfsPanel({ repoPath, onChanged }: LfsPanelProps) {
   const [status, setStatus] = useState<LfsStatus | null>(null);
   const [tracked, setTracked] = useState<TrackedPattern[]>([]);
+  const [locks, setLocks] = useState<LfsLock[]>([]);
+  const [locksLoading, setLocksLoading] = useState(false);
+  const [locksError, setLocksError] = useState<string | null>(null);
   const [pattern, setPattern] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -28,6 +42,8 @@ export default function LfsPanel({ repoPath, onChanged }: LfsPanelProps) {
     let active = true;
     setStatus(null);
     setTracked([]);
+    setLocks([]);
+    setLocksError(null);
     setError(null);
     setMessage(null);
     invoke<LfsStatus>("repo_lfs_status")
@@ -45,6 +61,7 @@ export default function LfsPanel({ repoPath, onChanged }: LfsPanelProps) {
             setError(typeof e === "string" ? e : "Could not read the LFS patterns.");
           }
         }
+        if (active) await refreshLocks();
       })
       .catch(() => {
         if (active) {
@@ -55,6 +72,22 @@ export default function LfsPanel({ repoPath, onChanged }: LfsPanelProps) {
       active = false;
     };
   }, [repoPath]);
+
+  async function refreshLocks() {
+    setLocksLoading(true);
+    setLocksError(null);
+    try {
+      const list = await invoke<LfsLock[]>("repo_lfs_locks", { path: repoPath });
+      setLocks(Array.isArray(list) ? list : []);
+    } catch (e) {
+      setLocks([]);
+      setLocksError(
+        typeof e === "string" ? e : "Could not list the LFS locks.",
+      );
+    } finally {
+      setLocksLoading(false);
+    }
+  }
 
   async function loadPatterns() {
     const patterns = await invoke<TrackedPattern[]>("repo_lfs_tracked", {
@@ -182,6 +215,47 @@ export default function LfsPanel({ repoPath, onChanged }: LfsPanelProps) {
           ))}
         </ul>
       )}
+
+      <div className="mt-1 flex flex-col gap-1">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-medium">Locks</span>
+          <button
+            type="button"
+            onClick={refreshLocks}
+            disabled={locksLoading || busy !== null}
+            className={button}
+          >
+            {locksLoading ? "Refreshing…" : "Refresh"}
+          </button>
+        </div>
+        {locksError ? (
+          <p className="opacity-60">{locksError}</p>
+        ) : locks.length === 0 ? (
+          <p className="opacity-60">
+            {locksLoading ? "Checking locks…" : "No files are locked."}
+          </p>
+        ) : (
+          <ul className="flex flex-col gap-0.5">
+            {locks.map((lock) => (
+              <li key={lock.id} className="flex items-center gap-2">
+                <span
+                  className="min-w-0 flex-1 truncate font-mono"
+                  title={lock.path}
+                >
+                  {lock.path}
+                </span>
+                <span
+                  className="shrink-0 truncate opacity-60"
+                  title={lock.locked_at ?? undefined}
+                >
+                  {lock.owner ?? "locked"}
+                  {lock.locked_at ? ` · ${lockTime(lock.locked_at)}` : ""}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
 
       <div className="flex flex-wrap items-center gap-1">
         <button

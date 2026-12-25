@@ -41,12 +41,12 @@ octocrab = { version = "0.41", default-features = false, features = [
 ] }
 tauri-plugin-shell = "2"
 tauri-plugin-dialog = "2"
-tauri-plugin-fs = "2"
 tauri-plugin-updater = { version = "2", default-features = false, features = [
     "native-tls",
     "system-proxy",
     "zip",
 ] }
+notify = "8"
 dirs = "6"
 url = "2"
 chrono = { version = "0.4", features = ["serde"] }

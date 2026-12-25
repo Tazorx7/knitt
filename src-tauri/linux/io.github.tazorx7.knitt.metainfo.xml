@@ -15,8 +15,11 @@
   <description>
     <p>
       Knitt is a Git client for Linux, built with Tauri and libgit2. It covers the
-      everyday workflow without a terminal: staging and committing, branches,
-      history rewriting, merges and rebases with a conflict editor, and Git LFS.
+      everyday workflow without a terminal: staging by file, hunk or line,
+      committing, branches, history rewriting, merges and rebases with a
+      conflict editor, and Git LFS (tracked patterns, object transfers and the
+      server's lock list). The open repository is watched, so changes saved in
+      another application appear without a manual refresh.
     </p>
     <p>GitHub integration is part of the app:</p>
     <ul>
@@ -38,7 +41,7 @@
   <url type="vcs-browser">https://github.com/Tazorx7/knitt</url>
 
   <releases>
-    <release version="0.1.0" date="2026-11-27">
+    <release version="0.1.0" date="2026-12-25">
       <description>
         <p>First release.</p>
       </description>
