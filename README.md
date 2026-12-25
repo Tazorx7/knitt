@@ -43,9 +43,9 @@ watching CI, all in one window.
 - **Integrations.** External editor, difftool and mergetool, detected
   terminal and file manager, and launch at login.
 - **Safety and privacy.** Confirmations for every destructive action, a
-  system/none/manual network proxy, GPG or SSH commit signing, tokens in the
-  Linux Secret Service, and opt-in local-only crash reports with paths
-  redacted. No telemetry.
+  strict webview Content-Security-Policy, a system/none/manual network proxy,
+  GPG or SSH commit signing, tokens in the Linux Secret Service, and opt-in
+  local-only crash reports with paths redacted. No telemetry.
 
 ## Requirements
 
