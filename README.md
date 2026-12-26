@@ -52,7 +52,7 @@ watching CI, all in one window.
 - Linux with WebKitGTK 4.1. Built and tested on Ubuntu 24.04 (Wayland);
   Fedora 42+ and Arch with the same WebKitGTK 4.1 packages are expected to
   work but are not yet validated by CI.
-- Rust 1.90+ and Node.js 20+ to build from source.
+- Rust 1.90+ and Node.js 24+ to build from source.
 - `git-lfs` on `PATH` for LFS repositories (optional).
 
 System packages on Debian/Ubuntu:
